@@ -1,0 +1,29 @@
+{
+  "name": "guitar",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test tests.mjs",
+    "postinstall": "node setup.mjs",
+    "dev": "vite",
+    "build": "tsc && vite build && node offline.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@coderline/alphatab": "^1.9.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "idb-keyval": "^6.3.0",
+    "lucide-react": "^1.96.0",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

@@ -1,0 +1,1128 @@
+import { attach, unload, sync } from "./backing";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import {
+  FolderOpen,
+  Library,
+  Play,
+  Pause,
+  Square,
+  Repeat2,
+  Volume2,
+  Settings,
+  Maximize,
+  SkipBack,
+  ChevronLeft,
+  ChevronRight,
+  Timer,
+  Eye,
+  EyeOff,
+  Guitar,
+  SlidersHorizontal,
+  PanelLeft,
+  PanelRight,
+  Star,
+  Music2,
+  Plus,
+  Minus,
+  AudioLines,
+} from "lucide-react";
+import { get, set } from "idb-keyval";
+import { engine, parse, demo } from "./engine";
+import { advance, bounds, time, clamp } from "./logic";
+import "./style.css";
+const el = (id: string) => document.getElementById(id)!;
+const root = createRoot(el("root"));
+let api: ReturnType<typeof engine>,
+  sc: ReturnType<typeof parse>,
+  songs: any[] = [],
+  song: any,
+  p: any = {},
+  menu = "",
+  query = "",
+  sel = 0,
+  bar = 1,
+  playing = false,
+  ready = false,
+  msg = "Loading score…",
+  drag = 0,
+  training = false,
+  count = 0,
+  notes: any[] = [],
+  tempo = 0,
+  visual = "",
+  filter = "";
+const o = Object.assign(
+  {
+    speed: 100,
+    volume: 80,
+    zoom: 100,
+    mode: 1,
+    follow: true,
+    left: innerWidth >= 1150,
+    right: innerWidth >= 1450,
+    bottom: true,
+    metro: 65,
+    click: 75,
+    rows: -1,
+  },
+  JSON.parse(localStorage.fretline || "{}"),
+);
+function save() {
+  localStorage.fretline = JSON.stringify(o);
+  if (song) set("songs", songs).catch(() => alert("Library save failed"));
+  draw();
+}
+function configure() {
+  Object.assign(api.settings.display, {
+    scale: o.zoom / 115,
+    systemPaddingTop: 8,
+    systemPaddingBottom: 8,
+    firstSystemPaddingTop: 10,
+    staveProfile: o.mode,
+    layoutMode: o.horizontal ? 1 : 0,
+    barsPerRow: o.rows,
+  });
+  api.settings.player.scrollMode = o.follow ? 2 : 0;
+  api.updateSettings();
+  if (sc) api.render();
+}
+function audio() {
+  api.masterVolume = o.volume / 100;
+  api.playbackSpeed = o.speed / 100;
+  api.metronomeVolume = o.metronome ? o.metro / 100 : 0;
+  api.countInVolume = o.countIn ? o.click / 100 : 0;
+}
+function pref(k: string, v: any) {
+  o[k] = v;
+  if (["zoom", "mode", "horizontal", "follow", "rows"].includes(k)) configure();
+  else if (ready) audio();
+  save();
+}
+const flip = (k: string) => {
+    if (o.focus && ["left", "right", "bottom"].includes(k)) {
+      o.focus = false;
+      pref(k, true);
+    } else pref(k, !o[k]);
+  },
+  zoom = (d: number) => pref("zoom", clamp(o.zoom + d, 200, 40)),
+  speed = (v: number) => pref("speed", clamp(Math.round(v), 200, 10));
+function mix(i: number, change = {}) {
+  const m = Object.assign(p.mix[i], change),
+    t = [sc.tracks[i]];
+  api.changeTrackMute(t, !!m.mute);
+  api.changeTrackSolo(t, !!m.solo);
+  api.changeTrackVolume(t, m.vol / 100);
+}
+function show(i: number, toggle = false) {
+  sel = i;
+  let a = p.visible as number[];
+  p.visible = toggle
+    ? a.includes(i)
+      ? a.filter((x) => x !== i)
+      : [...a, i]
+    : [i];
+  if (!p.visible.length) p.visible = [i];
+  api.renderTracks(p.visible.map((x: number) => sc.tracks[x]));
+  save();
+}
+const total = () => sc.masterBars.length;
+const tick = (n: number) =>
+  n > total()
+    ? api.tickCache!.getMasterBar(sc.masterBars.at(-1)!).end
+    : api.tickCache!.getMasterBarStart(sc.masterBars[clamp(n, total()) - 1]);
+function seek(n: number) {
+  if (!ready) return;
+  bar = clamp(n, total());
+  api.tickPosition = tick(bar);
+  draw();
+}
+function section(dir: number) {
+  const a = sc.masterBars.flatMap((m, i) => (m.section ? [i + 1] : []));
+  seek(
+    dir > 0
+      ? a.find((n) => n > bar) || total()
+      : a.findLast((n) => n < bar) || 1,
+  );
+}
+function loop(a = p.a, b = p.b, on = true) {
+  if (!ready) return;
+  [p.a, p.b] = bounds(a, b, total());
+  p.loop = on;
+  api.isLooping = on;
+  api.playbackRange = on
+    ? { startTick: tick(p.a), endTick: tick(p.b + 1) - 1 }
+    : null;
+  if (on) seek(p.a);
+  else training = false;
+  save();
+}
+function stop() {
+  training = false;
+  count = 0;
+  api.stop();
+  draw();
+}
+function train() {
+  stop();
+  training = true;
+  speed(p.start);
+  loop();
+  api.play();
+}
+function open(s: any) {
+  try {
+    const next = parse(s.data);
+    if (!next.tracks.length || !next.masterBars.length)
+      throw Error("Missing music");
+    unload();
+    api.stop();
+    ready = playing = training = false;
+    notes = [];
+    bar = 1;
+    sel = s.practice?.visible?.[0] || 0;
+    count = 0;
+    sc = next;
+    song = s;
+    p = s.practice ??= {
+      a: 1,
+      b: Math.min(4, total()),
+      visible: [0],
+      mix: sc.tracks.map(() => ({ vol: 100 })),
+      saved: [],
+      start: 50,
+      target: 100,
+      step: 5,
+      reps: 3,
+      seconds: 0,
+    };
+    s.last = Date.now();
+    o.last = s.id;
+    tempo = sc.tempo;
+    menu = "";
+    msg = "Rendering…";
+    save();
+    api.renderScore(sc, p.visible);
+    el("paper").scrollTo(0, 0);
+  } catch (e) {
+    msg = "Cannot open score. " + e;
+    draw();
+  }
+}
+async function load(files: FileList) {
+  msg = "Reading files…";
+  draw();
+  let first,
+    errors = [];
+  for (const f of Array.from(files))
+    try {
+      const data = new Uint8Array(await f.arrayBuffer()),
+        id = Array.from(
+          new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
+        ).join("-");
+      let s = songs.find((x) => x.id === id);
+      if (!s) {
+        const x = parse(data);
+        if (!x.tracks.length || !x.masterBars.length) throw Error();
+        s = {
+          id,
+          data,
+          name: x.title || f.name,
+          artist: x.artist,
+          album: x.album,
+          file: f.name,
+          added: Date.now(),
+        };
+        songs.push(s);
+      }
+      first ??= s;
+    } catch {
+      errors.push(f.name);
+    }
+  if (first) open(first);
+  if (errors.length)
+    alert("Unsupported or damaged file • " + errors.join(", "));
+  msg = "";
+  draw();
+}
+function adjacent(d: number) {
+  open(songs[(songs.indexOf(song) + songs.length + d) % songs.length]);
+}
+const full = () =>
+  document.fullscreenElement
+    ? document.exitFullscreen()
+    : document.documentElement.requestFullscreen();
+const pick = () => el("files").click();
+function panel(v: string) {
+  menu = menu === v ? "" : v;
+  draw();
+}
+function init() {
+  api = engine(el("score"));
+  configure();
+  api.error.on((e) => {
+    msg = "Player error • " + e;
+    draw();
+  });
+  api.renderFinished.on(() => {
+    if (msg === "Rendering…") msg = "";
+    draw();
+  });
+  api.playerReady.on(() => {
+    ready = true;
+    audio();
+    p.mix.forEach((_: any, i: number) => mix(i));
+    loop(p.a, p.b, !!p.loop);
+    if (!p.loop && p.position) seek(p.position);
+    draw();
+  });
+  api.playerStateChanged.on((e) => {
+    playing = e.state === 1;
+    if (!playing) sync(0, false, 100, 0, 0);
+    draw();
+  });
+  api.activeBeatsChanged.on((e) => {
+    const beat = e.activeBeats[0];
+    if (!beat) return;
+    const n = beat.voice.bar.index + 1;
+    notes = e.activeBeats
+      .filter((b) => b.voice.bar.staff.track.index === sel)
+      .flatMap((b) => b.notes);
+    if (n !== bar || visual) {
+      bar = p.position = n;
+      draw();
+    }
+  });
+  api.playerPositionChanged.on((e) => {
+    sync(e.currentTime, playing, o.speed, p.offset || 0, p.blend ?? 80);
+    if (el("clock"))
+      el("clock").textContent = time(e.currentTime) + " / " + time(e.endTime);
+    if (el("progress"))
+      (el("progress") as HTMLInputElement).value = String(
+        (e.currentTick / e.endTick) * 1000 || 0,
+      );
+    if (e.originalTempo && tempo !== e.originalTempo) {
+      tempo = e.originalTempo;
+      draw();
+    }
+  });
+  api.playbackRangeChanged.on(({ playbackRange: r }) => {
+    if (!ready || !r) return;
+    const number = (t: number) =>
+      sc.masterBars.findLastIndex((_, i) => tick(i + 1) <= t) + 1;
+    p.a = number(r.startTick);
+    p.b = number(r.endTick);
+    save();
+  });
+  api.playerFinished.on(() => {
+    if (!p.loop) return;
+    count++;
+    p.completed = (p.completed || 0) + 1;
+    if (training) {
+      const next = advance(o.speed, p.target, p.step, count, p.reps);
+      if (!next) {
+        training = false;
+        api.pause();
+      } else speed(next);
+    } else if (p.limit && count >= p.limit) api.pause();
+    save();
+  });
+  setInterval(() => {
+    if (playing && o.track) {
+      p.seconds++;
+      if (p.seconds % 10 === 0) save();
+    }
+  }, 1000);
+  get("songs")
+    .then((list) => {
+      songs = list || [];
+      if (!songs.length)
+        songs.push({
+          id: "study",
+          name: "Afterglow",
+          artist: "Fretline Studies",
+          data: demo,
+          file: "Study.alphatex",
+        });
+      open(songs.find((s) => s.id === o.last) || songs[0]);
+    })
+    .catch((e) => {
+      msg = String(e);
+      draw();
+    });
+  window.onpagehide = save;
+  window.ondragover = (e) => e.preventDefault();
+  window.ondrop = (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) load(e.dataTransfer.files);
+  };
+  window.onpointerup = () => (drag = 0);
+  window.onkeydown = (e) => {
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLSelectElement
+    )
+      return;
+    const k =
+      (e.ctrlKey
+        ? "Ctrl+"
+        : e.shiftKey && e.key.startsWith("Arrow")
+          ? "Shift+"
+          : "") + e.key;
+    const action = keys()[k];
+    if (action && sc) {
+      e.preventDefault();
+      action();
+    }
+  };
+}
+function change(i: number, k: string, v: any = !p.mix[i][k]) {
+  mix(i, { [k]: v });
+  save();
+}
+function viz(v: string) {
+  o.focus = false;
+  visual = visual === v ? "" : v;
+  draw();
+}
+const keys = (): Record<string, () => unknown> => ({
+  " ": () => api.playPause(),
+  Escape: () => (menu ? panel(menu) : stop()),
+  Home: () => seek(1),
+  End: () => seek(total()),
+  ArrowLeft: () => seek(bar - 1),
+  ArrowRight: () => seek(bar + 1),
+  "Shift+ArrowLeft": () => section(-1),
+  "Shift+ArrowRight": () => section(1),
+  ArrowUp: () => speed(o.speed + 1),
+  ArrowDown: () => speed(o.speed - 1),
+  l: () => loop(p.a, p.b, !p.loop),
+  "[": () => loop(bar, Math.max(bar, p.b)),
+  "]": () => loop(Math.min(bar, p.a), bar),
+  m: () => flip("metronome"),
+  c: () => flip("countIn"),
+  s: () => change(sel, "solo"),
+  u: () => change(sel, "mute"),
+  f: full,
+  t: () => pref("mode", o.mode === 3 ? 1 : 3),
+  n: () => pref("mode", o.mode === 2 ? 1 : 2),
+  b: () => viz("Strings"),
+  p: () => viz("Keys"),
+  "+": () => zoom(10),
+  "-": () => zoom(-10),
+  "0": () => pref("zoom", 100),
+  "Ctrl+o": pick,
+  "Ctrl+f": () => panel("Library"),
+  "Ctrl+,": () => panel("Settings"),
+  "?": () => panel("Help"),
+});
+const btn = (label: string, icon: any, fn: () => unknown, on = false) => (
+  <button
+    title={label}
+    aria-label={label}
+    className={on ? "on" : ""}
+    onClick={fn}
+  >
+    {icon}
+  </button>
+);
+const range = (
+  label: string,
+  v: number,
+  fn: (n: number) => void,
+  max = 100,
+  min = 0,
+) => (
+  <input
+    type="range"
+    aria-label={label}
+    min={min}
+    max={max}
+    value={v}
+    onChange={(e) => fn(+e.target.value)}
+  />
+);
+const num = (
+  label: string,
+  v: number,
+  fn: (n: number) => void,
+  max = 200,
+  min = 1,
+) => (
+  <input
+    type="number"
+    aria-label={label}
+    key={label + v}
+    min={min}
+    max={max}
+    defaultValue={v}
+    onKeyDown={(e) => {
+      if (e.key === "Enter") e.currentTarget.blur();
+    }}
+    onBlur={(e) => {
+      const n = clamp(Math.round(+e.target.value), max, min);
+      e.target.value = String(n);
+      if (n !== v) fn(n);
+    }}
+  />
+);
+const colors = [
+  "#f09e81",
+  "#f1d97d",
+  "#75c9e0",
+  "#efb56c",
+  "#bda2ef",
+  "#91c89e",
+];
+function tracks(mixer = false) {
+  return sc.tracks.map((t, i) => {
+    const m = p.mix[i];
+    return (
+      <div
+        className={"track " + (sel === i ? "chosen" : "")}
+        key={i}
+        style={{ borderLeftColor: colors[i % colors.length] }}
+      >
+        <button className="name" onClick={() => show(i)}>
+          <Guitar />
+          {t.name || "Track " + (i + 1)}
+        </button>
+        {mixer
+          ? range("Track volume", m.vol, (v) => change(i, "vol", v), 160)
+          : btn(
+              "Visibility",
+              p.visible.includes(i) ? <Eye /> : <EyeOff />,
+              () => show(i, true),
+            )}
+        {btn("Mute " + t.name, "M", () => change(i, "mute"), m.mute)}
+        {btn("Solo " + t.name, "S", () => change(i, "solo"), m.solo)}
+      </div>
+    );
+  });
+}
+function practice() {
+  return (
+    <>
+      <h3>
+        Playback speed <strong>{o.speed}%</strong>
+      </h3>
+      {range("Speed", o.speed, speed, 200, 10)}
+      <div className="row">
+        {[50, 75, 100, 125].map((n) => (
+          <button
+            key={n}
+            className={o.speed === n ? "on" : ""}
+            onClick={() => speed(n)}
+          >
+            {n}%
+          </button>
+        ))}
+      </div>
+      <hr />
+      <h3>Loop measures {btn("Toggle loop", "A–B", keys().l, p.loop)}</h3>
+      <div className="row">
+        {num("First measure", p.a, (a) => loop(a, p.b), total())} →{" "}
+        {num("Last measure", p.b, (b) => loop(p.a, b), total())}
+        {btn("Save loop", <Plus />, () => {
+          const name = prompt("Loop name");
+          if (name) {
+            p.saved.push({ name, a: p.a, b: p.b });
+            save();
+          }
+        })}
+      </div>
+      <label>
+        Cycles (0 ∞){" "}
+        {num(
+          "Cycles",
+          p.limit || 0,
+          (v) => {
+            p.limit = v;
+            count = 0;
+            save();
+          },
+          999,
+          0,
+        )}
+      </label>
+      {p.saved.map((s: any, i: number) => (
+        <button key={i} onClick={() => loop(s.a, s.b)}>
+          {s.name} · {s.a}–{s.b}
+        </button>
+      ))}
+      <hr />
+      <h3>Speed trainer</h3>
+      {[
+        ["start", "Start %"],
+        ["target", "Target %"],
+        ["step", "Increase %"],
+        ["reps", "Cycles per speed"],
+      ].map(([k, l]) => (
+        <label key={k}>
+          {l}
+          {num(
+            l,
+            p[k],
+            (v) => {
+              p[k] = v;
+              save();
+            },
+            200,
+            ["start", "target"].includes(k) ? 10 : 1,
+          )}
+        </label>
+      ))}
+      <button
+        className="primary wide"
+        disabled={!ready || p.target < p.start}
+        onClick={training ? stop : train}
+      >
+        {training ? "End training" : "Start training"}
+      </button>
+      <label>
+        Completed cycles <b>{count}</b>
+      </label>
+    </>
+  );
+}
+function timeline() {
+  return (
+    <footer>
+      <div className="row">
+        <b>Mixer</b>
+        <button
+          onClick={() => {
+            p.mix.forEach((_: any, i: number) =>
+              mix(i, { mute: false, solo: false, vol: 100 }),
+            );
+            save();
+          }}
+        >
+          Reset
+        </button>
+        <b>Timeline</b>
+        <span style={{ flex: 1 }} />
+        {btn("Previous section", "«", () => section(-1))} Bar {bar} / {total()}{" "}
+        {btn("Next section", "»", () => section(1))}
+      </div>
+      <div className="lanes">
+        <div style={{ paddingTop: 21, width: 275, flexShrink: 0 }}>
+          {tracks(true)}
+        </div>
+        <div className="timeline">
+          {sc.masterBars.map((m, i) => {
+            const n = i + 1;
+            return (
+              <div
+                key={n}
+                className={
+                  "measure " +
+                  (p.loop && n >= p.a && n <= p.b ? "region " : "") +
+                  (bar === n ? "current" : "")
+                }
+                onPointerDown={(e) => {
+                  drag = e.shiftKey ? p.a : n;
+                  if (e.shiftKey) loop(drag, n);
+                  else seek(n);
+                }}
+                onPointerEnter={() => {
+                  if (drag) loop(drag, n);
+                }}
+              >
+                <div title={m.section?.text}>
+                  {n} {m.section?.text}
+                </div>
+                {sc.tracks.map((t) => (
+                  <div
+                    key={t.index}
+                    className="clip"
+                    style={{
+                      background: t.staves[0].bars[i]?.isEmpty
+                        ? "transparent"
+                        : colors[t.index % colors.length],
+                    }}
+                  />
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </footer>
+  );
+}
+function board() {
+  const staff = sc.tracks[sel].staves[0],
+    name = (n: number) => "C C♯ D D♯ E F F♯ G G♯ A A♯ B".split(" ")[n % 12];
+  return (
+    <div className="board">
+      {visual === "Strings" ? (
+        staff.tuning.map((pitch, i) => (
+          <div key={i}>
+            {Array.from({ length: 25 }, (_, f) => (
+              <span
+                key={f}
+                className={
+                  notes.some(
+                    (n) => n.string === staff.tuning.length - i && n.fret === f,
+                  )
+                    ? "on"
+                    : ""
+                }
+              >
+                {f || name(pitch)}
+              </span>
+            ))}
+          </div>
+        ))
+      ) : (
+        <div>
+          {Array.from({ length: 61 }, (_, i) => (
+            <span
+              key={i}
+              className={
+                notes.some((n) => n.realValue === i + 36)
+                  ? "on"
+                  : name(i).length > 1
+                    ? "black"
+                    : "white"
+              }
+            >
+              {name(i)}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+function backup() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([
+      JSON.stringify(songs.map((s) => ({ ...s, data: Array.from(s.data) }))),
+    ]),
+  );
+  a.download = "Fretline.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function restore(f: File) {
+  try {
+    const list = JSON.parse(await f.text()).map((s: any) => {
+      const data = new Uint8Array(s.data);
+      const score = parse(data);
+      return {
+        ...s,
+        data,
+        practice:
+          score.tracks.length === s.practice?.mix?.length
+            ? s.practice
+            : undefined,
+      };
+    });
+    if (list.length && confirm("Replace your library with this backup?")) {
+      songs = list;
+      open(list[0]);
+    }
+  } catch {
+    alert("Invalid backup");
+  }
+}
+function library() {
+  return (
+    <>
+      <input
+        autoFocus
+        placeholder="Search titles, artists, files…"
+        value={query}
+        onChange={(e) => {
+          query = e.target.value;
+          draw();
+        }}
+      />
+      <select
+        value={filter}
+        onChange={(e) => {
+          filter = e.target.value;
+          draw();
+        }}
+      >
+        <option value="">Recent</option>
+        <option>Favorites</option>
+        {Array.from(new Set(songs.map((s) => s.list).filter(Boolean))).map(
+          (x) => (
+            <option key={x}>{x}</option>
+          ),
+        )}
+      </select>
+      {songs
+        .filter(
+          (s) =>
+            (!filter || (filter === "Favorites" ? s.fav : s.list === filter)) &&
+            [s.name, s.artist, s.album, s.file]
+              .join(" ")
+              .toLowerCase()
+              .includes(query.toLowerCase()),
+        )
+        .sort((a, b) => b.last - a.last)
+        .map((s) => (
+          <div className="row" key={s.id}>
+            {btn(
+              "Favorite",
+              <Star />,
+              () => {
+                s.fav = !s.fav;
+                save();
+              },
+              s.fav,
+            )}
+            <button onClick={() => open(s)}>
+              {s.name} · {s.artist || s.file}
+            </button>
+            <button
+              onClick={() => {
+                s.list = prompt("Playlist", s.list) || "";
+                save();
+              }}
+            >
+              Playlist
+            </button>
+            {s !== song && (
+              <button
+                onClick={() => {
+                  if (confirm("Remove stored copy?")) {
+                    songs = songs.filter((x) => x !== s);
+                    save();
+                  }
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+      <hr />
+      <button onClick={backup}>Export backup</button>
+      <label>
+        Restore
+        <input
+          type="file"
+          accept=".json"
+          onChange={(e) => restore(e.target.files![0])}
+        />
+      </label>
+    </>
+  );
+}
+function settings() {
+  return (
+    <>
+      {menu === "Sound" && sc && (
+        <>
+          <h3>Backing audio · session only</h3>
+          <input
+            type="file"
+            accept="audio/*"
+            onChange={(e) => {
+              if (e.target.files?.length) attach(e.target.files[0]);
+            }}
+          />
+          <button onClick={unload}>Detach</button>
+          <label>
+            Delay (ms)
+            {num(
+              "Offset",
+              (p.offset || 0) * 1000,
+              (v) => {
+                p.offset = v / 1000;
+                save();
+              },
+              999999,
+              -999999,
+            )}
+          </label>
+          <label>
+            Blend{" "}
+            {range("Backing volume", p.blend ?? 80, (v) => {
+              p.blend = v;
+              save();
+            })}
+          </label>
+          <hr />
+        </>
+      )}
+      {["light", "darkSheet", "horizontal", "follow", "track"].map((k, i) => (
+        <label key={k}>
+          {
+            [
+              "Light theme",
+              "Dark score",
+              "Horizontal layout",
+              "Follow playback",
+              "Track practice time",
+            ][i]
+          }
+          <input type="checkbox" checked={!!o[k]} onChange={() => flip(k)} />
+        </label>
+      ))}
+      <label>
+        Bars per row (−1 auto)
+        {num("Bars", o.rows, (v) => pref("rows", v || -1), 16, -1)}
+      </label>
+      <label>
+        Metronome {range("Click", o.metro, (v) => pref("metro", v))}
+      </label>
+      <label>
+        Count-in {range("Count volume", o.click, (v) => pref("click", v))}
+      </label>
+      {[25, 40, 50, 60, 70, 75, 80, 90, 100, 110, 125, 150, 200].map((v) => (
+        <button key={v} onClick={() => speed(v)}>
+          {v}%
+        </button>
+      ))}
+    </>
+  );
+}
+function draw() {
+  const k = keys();
+  root.render(
+    <div className={o.light ? "app light" : "app"}>
+      <input
+        hidden
+        multiple
+        type="file"
+        id="files"
+        onChange={(e) => {
+          load(e.target.files!);
+          e.target.value = "";
+        }}
+      />
+      <nav>
+        <strong>
+          <AudioLines /> Fretline
+        </strong>
+        {[
+          "File",
+          "View",
+          "Playback",
+          "Sound",
+          "Practice",
+          "Tools",
+          "Settings",
+          "Help",
+        ].map((x) => (
+          <button key={x} onClick={() => panel(x)}>
+            {x}
+          </button>
+        ))}
+      </nav>
+      <header>
+        {btn(
+          "Open file",
+          <>
+            <FolderOpen /> Open
+          </>,
+          pick,
+        )}
+        {btn("Library", <Library />, () => panel("Library"))}
+        {sc && (
+          <>
+            {btn("Previous song", "‹", () => adjacent(-1))}
+            {btn("Next song", "›", () => adjacent(1))}
+            <i />
+            <span style={{ flex: 1 }} />
+            {btn("Beginning", <SkipBack />, k.Home)}
+            {btn("Previous bar", <ChevronLeft />, k.ArrowLeft)}
+            <button
+              className="primary"
+              disabled={!ready}
+              title="Play / pause (Space)"
+              onClick={k[" "]}
+            >
+              {playing ? <Pause /> : <Play fill="currentColor" />}
+            </button>
+            {btn("Stop", <Square />, stop)}
+            {btn("Next bar", <ChevronRight />, k.ArrowRight)}
+            <div className="readout">
+              <b>
+                {sel + 1}. {sc.tracks[sel]?.name}
+              </b>
+              <small>
+                {bar}/{total()} · <span id="clock">0:00</span> ·{" "}
+                {tempo} BPM · {sc?.masterBars[bar - 1]?.timeSignatureNumerator}/
+                {sc?.masterBars[bar - 1]?.timeSignatureDenominator}
+              </small>
+            </div>
+            {btn("Loop (L)", <Repeat2 />, k.l, p.loop)}
+            {btn("Metronome (M)", <Timer />, k.m, o.metronome)}
+            {btn("Count-in (C)", "1234", k.c, o.countIn)}
+            {num("Speed %", o.speed, speed, 200, 10)}% <Music2 />
+            {num(
+              "BPM",
+              Math.round((tempo * o.speed) / 100),
+              (v) => speed((v * 100) / tempo),
+              999,
+            )}{" "}
+            BPM
+            <i />
+            <Volume2 />
+            {range("Master volume", o.volume, (v) => pref("volume", v))}
+            <span style={{ flex: 1 }} />
+            {btn("Zoom out", <Minus />, k["-"])}
+            {btn("Reset zoom", o.zoom + "%", k["0"])}
+            {btn("Zoom in", <Plus />, k["+"])}
+            {btn("Full screen", <Maximize />, full)}
+            {btn("Settings", <Settings />, () => panel("Settings"))}
+          </>
+        )}
+      </header>
+      <div className="strip">
+        {btn("Tracks", <PanelLeft />, () => flip("left"), !o.focus && o.left)}
+
+        <select value={o.mode} onChange={(e) => pref("mode", +e.target.value)}>
+          <option value={1}>Score + Tab</option>
+          <option value={2}>Score</option>
+          <option value={3}>Tab</option>
+        </select>
+        <b title={song?.artist}>{song?.name}</b>
+        {btn(
+          "Focus score",
+          o.focus ? "Restore panels" : "Focus",
+          () => flip("focus"),
+          o.focus,
+        )}
+        {btn("Fretboard", "Fretboard", k.b, visual === "Strings")}
+        {btn("Piano", "Piano", k.p, visual === "Keys")}
+        {btn(
+          "Mixer",
+          <SlidersHorizontal />,
+          () => flip("bottom"),
+          !o.focus && o.bottom,
+        )}
+        {btn(
+          "Practice",
+          <PanelRight />,
+          () => flip("right"),
+          !o.focus && o.right,
+        )}
+      </div>
+      <input
+        id="progress"
+        type="range"
+        aria-label="Seek"
+        max={1000}
+        defaultValue={0}
+        onChange={(e) =>
+          (api.tickPosition = (tick(total() + 1) * +e.target.value) / 1000)
+        }
+      />
+      <main>
+        {sc && !o.focus && o.left && (
+          <aside>
+            <h2>
+              Tracks <small>{sc.tracks.length}</small>
+            </h2>
+            {tracks()}
+            <hr />
+            <h3>Sections</h3>
+            {sc.masterBars.map(
+              (m, i) =>
+                m.section && (
+                  <button className="wide" key={i} onClick={() => seek(i + 1)}>
+                    {m.section.text} <small>{i + 1}</small>
+                  </button>
+                ),
+            )}
+            <hr />
+            <h3>Practice notes</h3>
+            <textarea
+              key={song.id}
+              defaultValue={p.notes}
+              placeholder="Add a note…"
+              onChange={(e) => {
+                p.notes = e.target.value;
+                save();
+              }}
+            />
+            <p>{time(p.seconds * 1000)} practiced</p>
+          </aside>
+        )}
+        <section
+          id="paper"
+          data-horizontal={o.horizontal || false}
+          className={o.darkSheet ? "dark" : ""}
+        >
+          <div id="score" />
+        </section>
+        {sc && !o.focus && o.right && (
+          <aside>
+            <h2>Practice</h2>
+            {practice()}
+          </aside>
+        )}
+      </main>
+      {sc && !o.focus && visual && board()}
+
+      {sc && !o.focus && o.bottom && timeline()}
+      {msg && (
+        <button
+          className="msg"
+          onClick={() => {
+            msg = "";
+            draw();
+          }}
+        >
+          {msg}
+        </button>
+      )}
+      {menu && (
+        <div
+          className="overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) panel(menu);
+          }}
+        >
+          <article role="dialog" aria-label={menu}>
+            <h2>
+              {menu}
+              <button onClick={() => panel(menu)}>×</button>
+            </h2>
+            {menu === "Help" ? (
+              <p>
+                Drop scores anywhere or use Ctrl+O. Space plays or pauses. Esc
+                stops. Arrows move by bar or change speed. Shift + arrows jump
+                sections. Drag the timeline to set a loop. L toggles looping, [
+                and ] set endpoints. M metronome · C count-in · S solo · U mute
+                · B fretboard · P piano · F fullscreen · T tab · N score · + / −
+                zoom.
+              </p>
+            ) : menu === "File" || menu === "Library" ? (
+              <>
+                <button className="primary" onClick={pick}>
+                  Open files
+                </button>
+                {library()}
+              </>
+            ) : menu === "Tools" && sc ? (
+              <>
+                {tracks(true)}
+                <button onClick={k.b}>Fretboard</button>
+                <button onClick={k.p}>Piano</button>
+              </>
+            ) : menu === "Practice" && sc ? (
+              practice()
+            ) : (
+              settings()
+            )}
+          </article>
+        </div>
+      )}
+    </div>,
+  );
+}
+flushSync(draw);
+init();
+if (import.meta.env.PROD && "serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js");

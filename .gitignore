@@ -1,0 +1,7 @@
+node_modules
+dist
+public/font
+public/soundfont
+public/alphaTab.min.js
+*.png
+test.gp
