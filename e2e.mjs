@@ -14,7 +14,7 @@ try {
     errors.push(e.message);
     console.error(e.message);
   });
-  await page.goto(process.env.URL || "http://localhost:5173");
+  await page.goto(process.env.URL || "http://localhost:5180");
   const wait = () => page.waitForSelector("header .primary:enabled");
   await wait();
   await page.setInputFiles("#files", {

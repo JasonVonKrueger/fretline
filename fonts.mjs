@@ -16,7 +16,7 @@ try {
   const idle = () =>
     page.waitForSelector('[aria-label="Sound font file"]:enabled');
   const start = async () => {
-    await page.goto(process.env.URL || "http://localhost:5173");
+    await page.goto(process.env.URL || "http://localhost:5180");
     await page.waitForSelector("header .primary:enabled");
     await page.getByRole("button", { name: "Sound", exact: true }).click();
     await idle();

@@ -4,7 +4,7 @@ A local score reader and practice player built with React, TypeScript, Vite and 
 
 ## Run
 
-Use Node 24 and npm. Run `npm install` (including postinstall), then `npm run dev`. Open the localhost URL printed by Vite. The setup script copies the library worker, Bravura fonts and SONiVOX sound bank into public. No music is uploaded.
+Use Node 24 and npm. Run `npm install` (including postinstall), then `npm run dev`. Open http://localhost:5180. The port is set in vite.config.ts. Browsers keep a separate library for each port, so export a backup before changing it. The setup script copies the library worker, Bravura fonts and SONiVOX sound bank into public. No music is uploaded.
 
 For production run `npm run build` and serve dist at the root of a dedicated HTTPS origin. Test locally with `npx vite preview`. The build generates sw.js and precaches static files. Load once online and allow caching to finish before disconnecting. Install via the browser's app menu where available. Keep using the same origin and port for access to existing data.
 

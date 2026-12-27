@@ -6,7 +6,7 @@ try {
   const context = await browser.newContext();
   context.setDefaultTimeout(15000);
   const errors = [];
-  const url = process.env.URL || "http://localhost:5173";
+  const url = process.env.URL || "http://localhost:5180";
   const tab = async () => {
     const page = await context.newPage();
     page.on("pageerror", (e) => errors.push(e.message));

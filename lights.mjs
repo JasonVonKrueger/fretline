@@ -44,7 +44,7 @@ const open = async (
   page.on("pageerror", (e) => {
     throw e;
   });
-  await page.goto(process.env.URL || "http://localhost:5173");
+  await page.goto(process.env.URL || "http://localhost:5180");
   await page.waitForSelector("button.primary:enabled");
   await page.waitForSelector("#score svg");
   await page.keyboard.press(key);

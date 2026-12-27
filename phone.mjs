@@ -2,7 +2,7 @@
 // desktop window must not get it. Set SHOTS to a folder to save screenshots.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const url = process.env.URL || "http://localhost:5173";
+const url = process.env.URL || "http://localhost:5180";
 const browser = await chromium.launch({ channel: "msedge" });
 const open = async (width, height, touch = true) => {
   const context = await browser.newContext({
