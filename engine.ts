@@ -8,7 +8,7 @@ export const engine = (el: HTMLElement) =>
     display: { staveProfile: 1 },
     player: {
       enablePlayer: true,
-      soundFont: "/soundfont/sonivox.sf2",
+      soundFont: null, // font.ts loads it
       scrollElement: "#paper",
       enableCursor: true,
       enableUserInteraction: true,

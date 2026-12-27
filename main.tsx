@@ -26,11 +26,22 @@ import {
   Plus,
   Minus,
   AudioLines,
+  Ellipsis,
+  Gauge,
 } from "lucide-react";
-import { get, set } from "idb-keyval";
+import * as store from "./store";
+import * as font from "./font";
 import { engine, parse, demo } from "./engine";
-import { advance, bounds, time, clamp } from "./logic";
+import { advance, bounds, time, clamp, shortcut } from "./logic";
 import "./style.css";
+import {
+  awake,
+  install,
+  installed,
+  installPrompt,
+  mobile,
+  watch,
+} from "./mobile";
 const el = (id: string) => document.getElementById(id)!;
 const root = createRoot(el("root"));
 let api: ReturnType<typeof engine>,
@@ -70,8 +81,46 @@ const o = Object.assign(
 );
 function save() {
   localStorage.fretline = JSON.stringify(o);
-  if (song) set("songs", songs).catch(() => alert("Library save failed"));
+  if (song)
+    store
+      .patch(song.id, { practice: song.practice, last: song.last })
+      .catch(saveFailed);
   draw();
+}
+const saveFailed = () => alert("Library save failed");
+let edits = 0;
+function edit(s: any, fields: object) {
+  edits++;
+  Object.assign(s, fields);
+  store.edit(s.id, fields).catch(saveFailed);
+  draw();
+}
+// Pick up songs that other tabs added, changed or removed.
+async function refresh() {
+  let list, before;
+  do {
+    before = edits;
+    list = await store.readAll();
+  } while (before !== edits);
+  songs = list.map((s) =>
+    s.id === song?.id ? Object.assign(song, { fav: s.fav, list: s.list }) : s,
+  );
+  draw();
+}
+// Another tab may have practiced or removed this song since we listed it.
+async function openStored(s: any) {
+  try {
+    const stored = await store.read(s.id);
+    if (!stored) {
+      await refresh();
+      msg = "This song was removed in another tab.";
+      return draw();
+    }
+    Object.assign(s, stored);
+  } catch {
+    // Storage is unavailable, so use the copy in memory.
+  }
+  open(s);
 }
 function configure() {
   Object.assign(api.settings.display, {
@@ -163,7 +212,12 @@ function stop() {
   api.stop();
   draw();
 }
+function toggle() {
+  if (!playing && !training && p.limit && count >= p.limit) count = 0;
+  api.playPause();
+}
 function train() {
+  if (mobile) menu = "";
   stop();
   training = true;
   speed(p.start);
@@ -203,6 +257,7 @@ function open(s: any) {
     msg = "Rendering…";
     save();
     api.renderScore(sc, p.visible);
+    font.attach();
     el("paper").scrollTo(0, 0);
   } catch (e) {
     msg = "Cannot open score. " + e;
@@ -235,18 +290,21 @@ async function load(files: FileList) {
         };
         songs.push(s);
       }
+      edits++;
+      await store.add(s).catch(saveFailed);
       first ??= s;
     } catch {
       errors.push(f.name);
     }
-  if (first) open(first);
+  if (first) await openStored(first);
   if (errors.length)
     alert("Unsupported or damaged file • " + errors.join(", "));
   msg = "";
   draw();
 }
 function adjacent(d: number) {
-  open(songs[(songs.indexOf(song) + songs.length + d) % songs.length]);
+  if (songs.length)
+    openStored(songs[(songs.indexOf(song) + songs.length + d) % songs.length]);
 }
 const full = () =>
   document.fullscreenElement
@@ -264,6 +322,10 @@ function init() {
     msg = "Player error • " + e;
     draw();
   });
+  font.init(api, (message) => {
+    if (message || msg === "Loading sound font…") msg = message;
+    draw();
+  });
   api.renderFinished.on(() => {
     if (msg === "Rendering…") msg = "";
     draw();
@@ -279,6 +341,7 @@ function init() {
   api.playerStateChanged.on((e) => {
     playing = e.state === 1;
     if (!playing) sync(0, false, 100, 0, 0);
+    awake(playing);
     draw();
   });
   api.activeBeatsChanged.on((e) => {
@@ -333,10 +396,19 @@ function init() {
       if (p.seconds % 10 === 0) save();
     }
   }, 1000);
-  get("songs")
-    .then((list) => {
-      songs = list || [];
-      if (!songs.length)
+  store.onRemoteChange((change) => {
+    refresh()
+      .then(() => {
+        if (change === "replaced" && song) return openStored(song);
+      })
+      .catch(() => {});
+  });
+  store
+    .migrate()
+    .then(store.readAll)
+    .then(async (list) => {
+      songs = list;
+      if (!songs.length) {
         songs.push({
           id: "study",
           name: "Afterglow",
@@ -344,6 +416,8 @@ function init() {
           data: demo,
           file: "Study.alphatex",
         });
+        await store.add(songs[0]);
+      }
       open(songs.find((s) => s.id === o.last) || songs[0]);
     })
     .catch((e) => {
@@ -358,19 +432,18 @@ function init() {
   };
   window.onpointerup = () => (drag = 0);
   window.onkeydown = (e) => {
-    if (
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLTextAreaElement ||
-      e.target instanceof HTMLSelectElement
-    )
-      return;
-    const k =
-      (e.ctrlKey
-        ? "Ctrl+"
-        : e.shiftKey && e.key.startsWith("Arrow")
-          ? "Shift+"
-          : "") + e.key;
-    const action = keys()[k];
+    const t = e.target;
+    const action =
+      keys()[
+        shortcut(
+          e,
+          t instanceof HTMLInputElement
+            ? t.type
+            : t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+              ? "text"
+              : "",
+        )
+      ];
     if (action && sc) {
       e.preventDefault();
       action();
@@ -382,12 +455,13 @@ function change(i: number, k: string, v: any = !p.mix[i][k]) {
   save();
 }
 function viz(v: string) {
+  if (mobile) menu = "";
   o.focus = false;
   visual = visual === v ? "" : v;
   draw();
 }
 const keys = (): Record<string, () => unknown> => ({
-  " ": () => api.playPause(),
+  " ": toggle,
   Escape: () => (menu ? panel(menu) : stop()),
   Home: () => seek(1),
   End: () => seek(total()),
@@ -497,6 +571,8 @@ function tracks(mixer = false) {
             )}
         {btn("Mute " + t.name, "M", () => change(i, "mute"), m.mute)}
         {btn("Solo " + t.name, "S", () => change(i, "solo"), m.solo)}
+        {mobile &&
+          range("Track volume", m.vol, (v) => change(i, "vol", v), 160)}
       </div>
     );
   });
@@ -532,6 +608,12 @@ function practice() {
           }
         })}
       </div>
+      {mobile && (
+        <div className="grid">
+          <button onClick={keys()["["]}>Start at bar {bar}</button>
+          <button onClick={keys()["]"]}>End at bar {bar}</button>
+        </div>
+      )}
       <label>
         Cycles (0 ∞){" "}
         {num(
@@ -697,7 +779,8 @@ function board() {
     </div>
   );
 }
-function backup() {
+async function backup() {
+  await refresh().catch(() => {});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
     new Blob([
@@ -723,6 +806,12 @@ async function restore(f: File) {
       };
     });
     if (list.length && confirm("Replace your library with this backup?")) {
+      try {
+        await store.replaceAll(list);
+      } catch {
+        return saveFailed();
+      }
+      edits++;
       songs = list;
       open(list[0]);
     }
@@ -734,7 +823,7 @@ function library() {
   return (
     <>
       <input
-        autoFocus
+        autoFocus={!mobile} // It would open the phone keyboard.
         placeholder="Search titles, artists, files…"
         value={query}
         onChange={(e) => {
@@ -769,22 +858,13 @@ function library() {
         .sort((a, b) => b.last - a.last)
         .map((s) => (
           <div className="row" key={s.id}>
-            {btn(
-              "Favorite",
-              <Star />,
-              () => {
-                s.fav = !s.fav;
-                save();
-              },
-              s.fav,
-            )}
-            <button onClick={() => open(s)}>
+            {btn("Favorite", <Star />, () => edit(s, { fav: !s.fav }), s.fav)}
+            <button onClick={() => openStored(s)}>
               {s.name} · {s.artist || s.file}
             </button>
             <button
               onClick={() => {
-                s.list = prompt("Playlist", s.list) || "";
-                save();
+                edit(s, { list: prompt("Playlist", s.list) || "" });
               }}
             >
               Playlist
@@ -793,8 +873,10 @@ function library() {
               <button
                 onClick={() => {
                   if (confirm("Remove stored copy?")) {
+                    edits++;
                     songs = songs.filter((x) => x !== s);
-                    save();
+                    store.remove(s.id).catch(saveFailed);
+                    draw();
                   }
                 }}
               >
@@ -821,6 +903,50 @@ function settings() {
     <>
       {menu === "Sound" && sc && (
         <>
+          {mobile && (
+            <label>
+              Volume{" "}
+              {range("Master volume", o.volume, (v) => pref("volume", v))}
+            </label>
+          )}
+          <h3>Sound font</h3>
+          <p>{font.name || "Built-in (SONiVOX)"}</p>
+          <input
+            type="file"
+            aria-label="Sound font file"
+            accept={mobile ? undefined : ".sf2,.sf3"}
+            disabled={font.busy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) font.choose(file);
+            }}
+          />
+          {font.name && (
+            <button disabled={font.busy} onClick={font.useBuiltin}>
+              Use built-in
+            </button>
+          )}
+          <p>
+            Free fonts to download:{" "}
+            <a
+              href="https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              MuseScore General
+            </a>{" "}
+            (SF3, 38 MB) or{" "}
+            <a
+              href="https://github.com/mrbumpy409/GeneralUser-GS"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GeneralUser GS
+            </a>{" "}
+            (SF2, 31 MB).
+          </p>
+          <hr />
           <h3>Backing audio · session only</h3>
           <input
             type="file"
@@ -885,10 +1011,187 @@ function settings() {
     </>
   );
 }
+const trackPanel = () => (
+  <>
+    <h2>
+      Tracks <small>{sc.tracks.length}</small>
+    </h2>
+    {tracks()}
+    <hr />
+    <h3>Sections</h3>
+    {sc.masterBars.map(
+      (m, i) =>
+        m.section && (
+          <button
+            className="wide"
+            key={i}
+            onClick={() => {
+              if (mobile) menu = "";
+              seek(i + 1);
+            }}
+          >
+            {m.section.text} <small>{i + 1}</small>
+          </button>
+        ),
+    )}
+    <hr />
+    <h3>Practice notes</h3>
+    <textarea
+      key={song.id}
+      defaultValue={p.notes}
+      placeholder="Add a note…"
+      onChange={(e) => {
+        p.notes = e.target.value;
+        save();
+      }}
+    />
+    <p>{time(p.seconds * 1000)} practiced</p>
+  </>
+);
+const seekBar = () => (
+  <input
+    id="progress"
+    type="range"
+    aria-label="Seek"
+    max={1000}
+    defaultValue={0}
+    onChange={(e) => {
+      if (ready)
+        api.tickPosition = (tick(total() + 1) * +e.target.value) / 1000;
+    }}
+  />
+);
+function mobileHeader() {
+  return (
+    <header>
+      {btn("Library", <Library />, () => panel("Library"))}
+      <div className="title">
+        <b>{song?.name || "Fretline"}</b>
+        {sc && (
+          <small>
+            {sc.tracks[sel]?.name} · Bar {bar}/{total()}
+          </small>
+        )}
+      </div>
+      <select
+        aria-label="Notation"
+        value={o.mode}
+        onChange={(e) => pref("mode", +e.target.value)}
+      >
+        <option value={1}>Both</option>
+        <option value={2}>Score</option>
+        <option value={3}>Tab</option>
+      </select>
+    </header>
+  );
+}
+function dock() {
+  const k = keys();
+  const tab = (name: string, icon: any) => (
+    <button
+      key={name}
+      aria-label={name}
+      className={menu === name ? "active" : ""}
+      onClick={() => panel(name)}
+    >
+      {icon}
+      {name}
+    </button>
+  );
+  return (
+    <div className="dock">
+      <div className="seek">
+        {seekBar()}
+        <small id="clock">0:00</small>
+      </div>
+      <div className="transport">
+        {btn("Metronome", <Timer />, k.m, o.metronome)}
+        {btn("Beginning", <SkipBack />, k.Home)}
+        {btn("Previous bar", <ChevronLeft />, k.ArrowLeft)}
+        <button
+          className="primary"
+          aria-label={playing ? "Pause" : "Play"}
+          disabled={!ready}
+          onClick={k[" "]}
+        >
+          {playing ? <Pause /> : <Play fill="currentColor" />}
+        </button>
+        {btn("Next bar", <ChevronRight />, k.ArrowRight)}
+        {btn("Loop", <Repeat2 />, k.l, p.loop)}
+      </div>
+      <div className="tabs">
+        {tab("Tracks", <Guitar />)}
+        {tab("Practice", <Gauge />)}
+        {tab("Sound", <Volume2 />)}
+        {tab("More", <Ellipsis />)}
+      </div>
+    </div>
+  );
+}
+function more() {
+  const k = keys();
+  return (
+    <>
+      <label>
+        Zoom
+        <span className="row">
+          {btn("Zoom out", <Minus />, k["-"])}
+          {btn("Reset zoom", o.zoom + "%", k["0"])}
+          {btn("Zoom in", <Plus />, k["+"])}
+        </span>
+      </label>
+      <label>
+        Tempo (BPM)
+        {num(
+          "BPM",
+          Math.round((tempo * o.speed) / 100),
+          (v) => speed((v * 100) / tempo),
+          999,
+        )}
+      </label>
+      <label>
+        Count-in
+        <input
+          type="checkbox"
+          checked={!!o.countIn}
+          onChange={() => flip("countIn")}
+        />
+      </label>
+      <div className="grid">
+        <button className={visual === "Strings" ? "on" : ""} onClick={k.b}>
+          Fretboard
+        </button>
+        <button className={visual === "Keys" ? "on" : ""} onClick={k.p}>
+          Piano
+        </button>
+        <button onClick={() => adjacent(-1)}>Previous song</button>
+        <button onClick={() => adjacent(1)}>Next song</button>
+        <button onClick={() => panel("Settings")}>Settings</button>
+        <button onClick={() => panel("Help")}>Help</button>
+        {document.fullscreenEnabled && !installed && (
+          <button onClick={full}>Full screen</button>
+        )}
+        {installPrompt && (
+          <button className="primary" onClick={install}>
+            Install app
+          </button>
+        )}
+      </div>
+      {!installed && !installPrompt && (
+        <p>
+          To install, use your browser's menu: Add to Home Screen. On iPhone and
+          iPad it is under Share.
+        </p>
+      )}
+    </>
+  );
+}
 function draw() {
   const k = keys();
   root.render(
-    <div className={o.light ? "app light" : "app"}>
+    <div
+      className={"app" + (o.light ? " light" : "") + (mobile ? " mobile" : "")}
+    >
       <input
         hidden
         multiple
@@ -899,156 +1202,129 @@ function draw() {
           e.target.value = "";
         }}
       />
-      <nav>
-        <strong>
-          <AudioLines /> Fretline
-        </strong>
-        {[
-          "File",
-          "View",
-          "Playback",
-          "Sound",
-          "Practice",
-          "Tools",
-          "Settings",
-          "Help",
-        ].map((x) => (
-          <button key={x} onClick={() => panel(x)}>
-            {x}
-          </button>
-        ))}
-      </nav>
-      <header>
-        {btn(
-          "Open file",
-          <>
-            <FolderOpen /> Open
-          </>,
-          pick,
-        )}
-        {btn("Library", <Library />, () => panel("Library"))}
-        {sc && (
-          <>
-            {btn("Previous song", "‹", () => adjacent(-1))}
-            {btn("Next song", "›", () => adjacent(1))}
-            <i />
-            <span style={{ flex: 1 }} />
-            {btn("Beginning", <SkipBack />, k.Home)}
-            {btn("Previous bar", <ChevronLeft />, k.ArrowLeft)}
-            <button
-              className="primary"
-              disabled={!ready}
-              title="Play / pause (Space)"
-              onClick={k[" "]}
-            >
-              {playing ? <Pause /> : <Play fill="currentColor" />}
+      {!mobile && (
+        <nav>
+          <strong>
+            <AudioLines /> Fretline
+          </strong>
+          {[
+            "File",
+            "View",
+            "Playback",
+            "Sound",
+            "Practice",
+            "Tools",
+            "Settings",
+            "Help",
+          ].map((x) => (
+            <button key={x} onClick={() => panel(x)}>
+              {x}
             </button>
-            {btn("Stop", <Square />, stop)}
-            {btn("Next bar", <ChevronRight />, k.ArrowRight)}
-            <div className="readout">
-              <b>
-                {sel + 1}. {sc.tracks[sel]?.name}
-              </b>
-              <small>
-                {bar}/{total()} · <span id="clock">0:00</span> ·{" "}
-                {tempo} BPM · {sc?.masterBars[bar - 1]?.timeSignatureNumerator}/
-                {sc?.masterBars[bar - 1]?.timeSignatureDenominator}
-              </small>
-            </div>
-            {btn("Loop (L)", <Repeat2 />, k.l, p.loop)}
-            {btn("Metronome (M)", <Timer />, k.m, o.metronome)}
-            {btn("Count-in (C)", "1234", k.c, o.countIn)}
-            {num("Speed %", o.speed, speed, 200, 10)}% <Music2 />
-            {num(
-              "BPM",
-              Math.round((tempo * o.speed) / 100),
-              (v) => speed((v * 100) / tempo),
-              999,
-            )}{" "}
-            BPM
-            <i />
-            <Volume2 />
-            {range("Master volume", o.volume, (v) => pref("volume", v))}
-            <span style={{ flex: 1 }} />
-            {btn("Zoom out", <Minus />, k["-"])}
-            {btn("Reset zoom", o.zoom + "%", k["0"])}
-            {btn("Zoom in", <Plus />, k["+"])}
-            {btn("Full screen", <Maximize />, full)}
-            {btn("Settings", <Settings />, () => panel("Settings"))}
-          </>
-        )}
-      </header>
-      <div className="strip">
-        {btn("Tracks", <PanelLeft />, () => flip("left"), !o.focus && o.left)}
+          ))}
+        </nav>
+      )}
+      {mobile ? (
+        mobileHeader()
+      ) : (
+        <header>
+          {btn(
+            "Open file",
+            <>
+              <FolderOpen /> Open
+            </>,
+            pick,
+          )}
+          {btn("Library", <Library />, () => panel("Library"))}
+          {sc && (
+            <>
+              {btn("Previous song", "‹", () => adjacent(-1))}
+              {btn("Next song", "›", () => adjacent(1))}
+              <i />
+              <span style={{ flex: 1 }} />
+              {btn("Beginning", <SkipBack />, k.Home)}
+              {btn("Previous bar", <ChevronLeft />, k.ArrowLeft)}
+              <button
+                className="primary"
+                disabled={!ready}
+                title="Play / pause (Space)"
+                onClick={k[" "]}
+              >
+                {playing ? <Pause /> : <Play fill="currentColor" />}
+              </button>
+              {btn("Stop", <Square />, stop)}
+              {btn("Next bar", <ChevronRight />, k.ArrowRight)}
+              <div className="readout">
+                <b>
+                  {sel + 1}. {sc.tracks[sel]?.name}
+                </b>
+                <small>
+                  {bar}/{total()} · <span id="clock">0:00</span> · {tempo} BPM ·{" "}
+                  {sc?.masterBars[bar - 1]?.timeSignatureNumerator}/
+                  {sc?.masterBars[bar - 1]?.timeSignatureDenominator}
+                </small>
+              </div>
+              {btn("Loop (L)", <Repeat2 />, k.l, p.loop)}
+              {btn("Metronome (M)", <Timer />, k.m, o.metronome)}
+              {btn("Count-in (C)", "1234", k.c, o.countIn)}
+              {num("Speed %", o.speed, speed, 200, 10)}% <Music2 />
+              {num(
+                "BPM",
+                Math.round((tempo * o.speed) / 100),
+                (v) => speed((v * 100) / tempo),
+                999,
+              )}{" "}
+              BPM
+              <i />
+              <Volume2 />
+              {range("Master volume", o.volume, (v) => pref("volume", v))}
+              <span style={{ flex: 1 }} />
+              {btn("Zoom out", <Minus />, k["-"])}
+              {btn("Reset zoom", o.zoom + "%", k["0"])}
+              {btn("Zoom in", <Plus />, k["+"])}
+              {btn("Full screen", <Maximize />, full)}
+              {btn("Settings", <Settings />, () => panel("Settings"))}
+            </>
+          )}
+        </header>
+      )}
+      {!mobile && (
+        <div className="strip">
+          {btn("Tracks", <PanelLeft />, () => flip("left"), !o.focus && o.left)}
 
-        <select value={o.mode} onChange={(e) => pref("mode", +e.target.value)}>
-          <option value={1}>Score + Tab</option>
-          <option value={2}>Score</option>
-          <option value={3}>Tab</option>
-        </select>
-        <b title={song?.artist}>{song?.name}</b>
-        {btn(
-          "Focus score",
-          o.focus ? "Restore panels" : "Focus",
-          () => flip("focus"),
-          o.focus,
-        )}
-        {btn("Fretboard", "Fretboard", k.b, visual === "Strings")}
-        {btn("Piano", "Piano", k.p, visual === "Keys")}
-        {btn(
-          "Mixer",
-          <SlidersHorizontal />,
-          () => flip("bottom"),
-          !o.focus && o.bottom,
-        )}
-        {btn(
-          "Practice",
-          <PanelRight />,
-          () => flip("right"),
-          !o.focus && o.right,
-        )}
-      </div>
-      <input
-        id="progress"
-        type="range"
-        aria-label="Seek"
-        max={1000}
-        defaultValue={0}
-        onChange={(e) =>
-          (api.tickPosition = (tick(total() + 1) * +e.target.value) / 1000)
-        }
-      />
+          <select
+            value={o.mode}
+            onChange={(e) => pref("mode", +e.target.value)}
+          >
+            <option value={1}>Score + Tab</option>
+            <option value={2}>Score</option>
+            <option value={3}>Tab</option>
+          </select>
+          <b title={song?.artist}>{song?.name}</b>
+          {btn(
+            "Focus score",
+            o.focus ? "Restore panels" : "Focus",
+            () => flip("focus"),
+            o.focus,
+          )}
+          {btn("Fretboard", "Fretboard", k.b, visual === "Strings")}
+          {btn("Piano", "Piano", k.p, visual === "Keys")}
+          {btn(
+            "Mixer",
+            <SlidersHorizontal />,
+            () => flip("bottom"),
+            !o.focus && o.bottom,
+          )}
+          {btn(
+            "Practice",
+            <PanelRight />,
+            () => flip("right"),
+            !o.focus && o.right,
+          )}
+        </div>
+      )}
+      {!mobile && seekBar()}
       <main>
-        {sc && !o.focus && o.left && (
-          <aside>
-            <h2>
-              Tracks <small>{sc.tracks.length}</small>
-            </h2>
-            {tracks()}
-            <hr />
-            <h3>Sections</h3>
-            {sc.masterBars.map(
-              (m, i) =>
-                m.section && (
-                  <button className="wide" key={i} onClick={() => seek(i + 1)}>
-                    {m.section.text} <small>{i + 1}</small>
-                  </button>
-                ),
-            )}
-            <hr />
-            <h3>Practice notes</h3>
-            <textarea
-              key={song.id}
-              defaultValue={p.notes}
-              placeholder="Add a note…"
-              onChange={(e) => {
-                p.notes = e.target.value;
-                save();
-              }}
-            />
-            <p>{time(p.seconds * 1000)} practiced</p>
-          </aside>
-        )}
+        {sc && !mobile && !o.focus && o.left && <aside>{trackPanel()}</aside>}
         <section
           id="paper"
           data-horizontal={o.horizontal || false}
@@ -1056,16 +1332,16 @@ function draw() {
         >
           <div id="score" />
         </section>
-        {sc && !o.focus && o.right && (
+        {sc && !mobile && !o.focus && o.right && (
           <aside>
             <h2>Practice</h2>
             {practice()}
           </aside>
         )}
       </main>
-      {sc && !o.focus && visual && board()}
+      {sc && (mobile || !o.focus) && visual && board()}
 
-      {sc && !o.focus && o.bottom && timeline()}
+      {mobile ? dock() : sc && !o.focus && o.bottom && timeline()}
       {msg && (
         <button
           className="msg"
@@ -1081,15 +1357,34 @@ function draw() {
         <div
           className="overlay"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) panel(menu);
+            if (!mobile && e.target === e.currentTarget) panel(menu);
+          }}
+          onClick={(e) => {
+            if (mobile && e.target === e.currentTarget) panel(menu);
           }}
         >
           <article role="dialog" aria-label={menu}>
             <h2>
               {menu}
-              <button onClick={() => panel(menu)}>×</button>
+              <button
+                aria-label={mobile ? "Close" : undefined}
+                onClick={() => panel(menu)}
+              >
+                ×
+              </button>
             </h2>
-            {menu === "Help" ? (
+            {menu === "Tracks" && sc ? (
+              trackPanel()
+            ) : menu === "More" && sc ? (
+              more()
+            ) : menu === "Help" && mobile ? (
+              <p>
+                Tap the score to jump to a note. Open Library to add scores from
+                your device. Use Tracks to choose, mute or solo parts, and
+                Practice to change speed, set a loop or start the speed trainer.
+                Zoom, fretboard and piano are under More.
+              </p>
+            ) : menu === "Help" ? (
               <p>
                 Drop scores anywhere or use Ctrl+O. Space plays or pauses. Esc
                 stops. Arrows move by bar or change speed. Shift + arrows jump
@@ -1122,6 +1417,11 @@ function draw() {
     </div>,
   );
 }
+watch(() => {
+  // Panels differ between layouts, so close any open one.
+  menu = "";
+  draw();
+});
 flushSync(draw);
 init();
 if (import.meta.env.PROD && "serviceWorker" in navigator)

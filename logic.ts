@@ -21,3 +21,19 @@ export const bounds = (a: number, b: number, n: number) => [
   clamp(Math.min(a, b), n),
   clamp(Math.max(a, b), n),
 ];
+// Maps a key press to a shortcut name, or "" when the focused control owns the
+// key. `input` is the focused input's type, or "" outside form fields.
+export function shortcut(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey">,
+  input = "",
+) {
+  const native =
+    input === "range"
+      ? /^(Arrow|Page|Home$|End$)/.test(e.key)
+      : input === "checkbox"
+        ? e.key === " "
+        : input !== "";
+  if (native) return "";
+  if (e.ctrlKey || e.metaKey) return "Ctrl+" + e.key;
+  return (e.shiftKey && e.key.startsWith("Arrow") ? "Shift+" : "") + e.key;
+}
