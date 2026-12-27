@@ -4,4 +4,5 @@ public/font
 public/soundfont
 public/alphaTab.min.js
 *.png
+!public/*.png
 test.gp
