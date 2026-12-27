@@ -173,6 +173,7 @@ function show(i: number, toggle = false) {
     : [i];
   if (!p.visible.length) p.visible = [i];
   api.renderTracks(p.visible.map((x: number) => sc.tracks[x]));
+  if (!playing) atCursor();
   save();
 }
 const total = () => sc.masterBars.length;
@@ -185,6 +186,31 @@ function seek(n: number) {
   bar = clamp(n, total());
   api.tickPosition = tick(bar);
   draw();
+}
+// alphaTab reports beats of hidden tracks too.
+const visibleNotes = (beats: any[]) =>
+  beats
+    .filter((b) => p.visible.includes(b.voice.bar.staff.track.index))
+    .flatMap((b) => b.notes);
+// alphaTab only reports beats during playback. While paused, look up the notes
+// and bar under the cursor. Returns whether anything changed.
+function atCursor(position = api.tickPosition) {
+  if (!ready) return false;
+  const found = api.tickCache?.findBeat(new Set<number>(p.visible), position);
+  if (!found) return false;
+  const next = visibleNotes(
+      found.beatLookup.highlightedBeats.map((h) => h.beat),
+    ),
+    n = found.beat.voice.bar.index + 1;
+  if (
+    n === bar &&
+    next.length === notes.length &&
+    next.every((note, i) => note === notes[i])
+  )
+    return false;
+  notes = next;
+  bar = n;
+  return true;
 }
 function section(dir: number) {
   const a = sc.masterBars.flatMap((m, i) => (m.section ? [i + 1] : []));
@@ -336,6 +362,7 @@ function init() {
     p.mix.forEach((_: any, i: number) => mix(i));
     loop(p.a, p.b, !!p.loop);
     if (!p.loop && p.position) seek(p.position);
+    atCursor();
     draw();
   });
   api.playerStateChanged.on((e) => {
@@ -345,18 +372,15 @@ function init() {
     draw();
   });
   api.activeBeatsChanged.on((e) => {
-    const beat = e.activeBeats[0];
-    if (!beat) return;
-    const n = beat.voice.bar.index + 1;
-    notes = e.activeBeats
-      .filter((b) => b.voice.bar.staff.track.index === sel)
-      .flatMap((b) => b.notes);
+    notes = visibleNotes(e.activeBeats);
+    const n = e.activeBeats.length ? e.activeBeats[0].voice.bar.index + 1 : bar;
     if (n !== bar || visual) {
       bar = p.position = n;
       draw();
     }
   });
   api.playerPositionChanged.on((e) => {
+    if (!playing && atCursor(e.currentTick)) draw();
     sync(e.currentTime, playing, o.speed, p.offset || 0, p.blend ?? 80);
     if (el("clock"))
       el("clock").textContent = time(e.currentTime) + " / " + time(e.endTime);
@@ -458,6 +482,7 @@ function viz(v: string) {
   if (mobile) menu = "";
   o.focus = false;
   visual = visual === v ? "" : v;
+  if (!playing) atCursor();
   draw();
 }
 const keys = (): Record<string, () => unknown> => ({
@@ -734,48 +759,94 @@ function timeline() {
     </footer>
   );
 }
+// Five octaves from C2, moved or widened for tracks that go beyond them.
+const spans = new WeakMap<object, number[]>();
+function keySpan() {
+  let low = 36,
+    high = 0;
+  for (const i of p.visible) {
+    const t = sc.tracks[i];
+    if (!spans.has(t)) {
+      const all = t.staves
+        .filter((s) => !s.isPercussion)
+        .flatMap((s) => s.bars)
+        .flatMap((b) => b.voices)
+        .flatMap((v) => v.beats)
+        .flatMap((b) => b.notes)
+        .map((n) => n.realValue);
+      spans.set(
+        t,
+        all.reduce(([a, b], n) => [Math.min(a, n), Math.max(b, n)], [36, 0]),
+      );
+    }
+    const [a, b] = spans.get(t)!;
+    low = Math.min(low, a);
+    high = Math.max(high, b);
+  }
+  low = Math.max(0, Math.floor(low / 12) * 12);
+  return [low, Math.max(low + 60, Math.ceil(high / 12) * 12)];
+}
+// On narrow screens, keep the lit notes in view.
+function reveal(e: HTMLElement | null) {
+  if (!e || e.scrollWidth <= e.clientWidth) return;
+  const lit = e.querySelector(".on")?.getBoundingClientRect(),
+    box = e.getBoundingClientRect();
+  if (lit && (lit.left < box.left || lit.right > box.right))
+    e.scrollLeft += lit.left - box.left - (box.width - lit.width) / 2;
+}
 function board() {
-  const staff = sc.tracks[sel].staves[0],
-    name = (n: number) => "C C♯ D D♯ E F F♯ G G♯ A A♯ B".split(" ")[n % 12];
+  // The fretboard has one tuning, so it follows one track. The piano shows
+  // every track in the score.
+  const track = p.visible.includes(sel) ? sel : p.visible[0],
+    tuning = sc.tracks[track].staves[0].tuning,
+    name = (n: number) => "C C♯ D D♯ E F F♯ G G♯ A A♯ B".split(" ")[n % 12],
+    // A new key for each note replays the flash when a pitch repeats.
+    cell = (id: number, hit: any, off: string, label: any) => (
+      <span key={hit ? id + "-" + hit.id : id} className={hit ? "on" : off}>
+        {label}
+      </span>
+    );
+  if (visual === "Strings") {
+    const mine = notes.filter(
+      (n) => n.beat.voice.bar.staff.track.index === track,
+    );
+    return (
+      <div className="board" ref={(e) => reveal(e)}>
+        {tuning.length ? (
+          tuning.map((pitch, i) => (
+            <div key={i}>
+              {Array.from({ length: 25 }, (_, f) =>
+                cell(
+                  f,
+                  mine.find(
+                    (n) => n.string === tuning.length - i && n.fret === f,
+                  ),
+                  "",
+                  f || name(pitch),
+                ),
+              )}
+            </div>
+          ))
+        ) : (
+          <p>This track has no strings. Try the piano view.</p>
+        )}
+      </div>
+    );
+  }
+  const [low, high] = keySpan(),
+    pitched = notes.filter((n) => !n.beat.voice.bar.staff.isPercussion);
   return (
-    <div className="board">
-      {visual === "Strings" ? (
-        staff.tuning.map((pitch, i) => (
-          <div key={i}>
-            {Array.from({ length: 25 }, (_, f) => (
-              <span
-                key={f}
-                className={
-                  notes.some(
-                    (n) => n.string === staff.tuning.length - i && n.fret === f,
-                  )
-                    ? "on"
-                    : ""
-                }
-              >
-                {f || name(pitch)}
-              </span>
-            ))}
-          </div>
-        ))
-      ) : (
-        <div>
-          {Array.from({ length: 61 }, (_, i) => (
-            <span
-              key={i}
-              className={
-                notes.some((n) => n.realValue === i + 36)
-                  ? "on"
-                  : name(i).length > 1
-                    ? "black"
-                    : "white"
-              }
-            >
-              {name(i)}
-            </span>
-          ))}
-        </div>
-      )}
+    <div className="board" ref={(e) => reveal(e)}>
+      <div>
+        {Array.from({ length: high - low + 1 }, (_, i) =>
+          cell(
+            i,
+            pitched.find((n) => n.realValue === low + i),
+            name(i).length > 1 ? "black" : "white",
+            name(i),
+          ),
+        )}
+      </div>
     </div>
   );
 }

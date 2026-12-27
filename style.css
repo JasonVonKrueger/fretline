@@ -355,6 +355,19 @@ article p {
   font-size: 11px;
   line-height: 18px;
 }
+.board .on {
+  animation: strike 0.25s ease-out;
+}
+@keyframes strike {
+  from {
+    filter: brightness(1.6);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board .on {
+    animation: none;
+  }
+}
 .white,
 .black {
   height: 66px;

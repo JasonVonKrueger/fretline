@@ -22,6 +22,8 @@ Choose a track name for single-track notation. Eye controls combine tracks. M an
 
 For better sound, open Sound and choose an .sf2 or .sf3 sound font. It is stored in this browser, works offline and stays until you select Use built-in. Instruments it lacks fall back to the built-in font. Use a General MIDI font: a single-instrument font often sits in the piano slot, so guitar tracks would not use it. Library backups do not include it.
 
+Fretboard and Piano light up the notes at the cursor, during playback and when you click the score while paused. Piano shows every visible track; Fretboard follows the selected one.
+
 Library search covers names, artists, albums and filenames. Assign one playlist label per song. Switch songs before removing a stored copy. Export JSON backups regularly. Restore replaces the library after confirmation. Only restore trusted files exported by this app. Original score bytes and per-song settings are in IndexedDB. Interface preferences live separately in localStorage. Browser storage can be evicted.
 
 ## Keys
@@ -50,7 +52,7 @@ Run `node tabs.mjs` against the dev server to check that two tabs share one libr
 
 Run `node fonts.mjs` to check choosing, rejecting and restoring sound fonts.
 
-Run `node phone.mjs` for the phone layout.
+Run `node phone.mjs` for the phone layout and `node lights.mjs` for the fretboard and piano lights.
 
 ## Limits
 
