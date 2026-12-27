@@ -32,6 +32,7 @@ import {
 import * as store from "./store";
 import * as font from "./font";
 import { engine, parse, demo } from "./engine";
+import { fillChords } from "./chords";
 import { advance, bounds, time, clamp, shortcut } from "./logic";
 import "./style.css";
 import {
@@ -253,6 +254,7 @@ function train() {
 function open(s: any) {
   try {
     const next = parse(s.data);
+    fillChords(next);
     if (!next.tracks.length || !next.masterBars.length)
       throw Error("Missing music");
     unload();
