@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Studio sound prototype</title>
+  <link rel="icon" href="/icon.svg" />
+  <script src="/alphaTab.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      background: #282932;
+      color: #eceef5;
+      font:
+        15px/1.5 system-ui,
+        sans-serif;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 32px 20px;
+    }
+    h1 {
+      font-size: 22px;
+      margin: 0 0 4px;
+    }
+    p {
+      color: #b4b8c8;
+      margin: 0 0 20px;
+    }
+    label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 20px;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      background: #3b3d4a;
+      border: 1px solid #555869;
+      border-radius: 6px;
+      padding: 7px 14px;
+    }
+    button:disabled {
+      opacity: 0.45;
+    }
+    button[aria-pressed="true"],
+    #play {
+      background: #3f74e0;
+      border-color: #3f74e0;
+      color: #fff;
+    }
+    :focus-visible {
+      outline: 2px solid #9dbcff;
+      outline-offset: 2px;
+    }
+    #seek {
+      flex: 1;
+      min-width: 160px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th,
+    td {
+      text-align: left;
+      padding: 8px 8px 8px 0;
+      border-top: 1px solid #444654;
+      font-weight: 400;
+    }
+    thead th {
+      color: #b4b8c8;
+      border: 0;
+    }
+    td input[type="range"] {
+      width: 100px;
+    }
+    .scroll {
+      overflow-x: auto;
+    }
+    #score {
+      position: absolute;
+      left: -9999px;
+      width: 800px;
+      height: 100px;
+      overflow: hidden;
+    }
+  </style>
+  <main>
+    <h1>Studio sound prototype</h1>
+    <p>
+      Open a score, press Play, then switch between the two sounds. Both are set
+      to the same loudness.
+    </p>
+    <div class="row">
+      <label
+        >Score
+        <input
+          id="file"
+          type="file"
+          accept=".gp,.gp3,.gp4,.gp5,.gpx,.xml,.musicxml,.mxl"
+      /></label>
+      <label
+        >Length
+        <select id="length">
+          <option value="60">First minute</option>
+          <option value="0">Whole song</option>
+        </select></label
+      >
+      <label
+        >Sound font (optional) <input id="font" type="file" accept=".sf2,.sf3"
+      /></label>
+    </div>
+    <p id="status" role="status">Choose a score to begin.</p>
+    <div class="row">
+      <button id="play" disabled>Play</button>
+      <button id="before" aria-pressed="false" disabled>Current sound</button>
+      <button id="after" aria-pressed="true" disabled>Studio sound</button>
+      <input
+        id="seek"
+        type="range"
+        min="0"
+        max="1"
+        step="0.1"
+        value="0"
+        aria-label="Position"
+        disabled
+      />
+      <span id="clock">0:00</span>
+    </div>
+    <div class="scroll">
+      <table hidden>
+        <thead>
+          <tr>
+            <th>Track</th>
+            <th>Amp</th>
+            <th>Drive</th>
+            <th>Volume</th>
+            <th>Double</th>
+          </tr>
+        </thead>
+        <tbody id="tracks"></tbody>
+      </table>
+    </div>
+  </main>
+  <div id="score" aria-hidden="true"></div>
+  <script type="module" src="./studio.ts"></script>
+</html>
